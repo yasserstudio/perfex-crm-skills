@@ -4,7 +4,7 @@ description: Use whenever a Perfex CRM task touches security-sensitive code — 
 license: MIT
 metadata:
   author: yasserstudio
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # Perfex Security Patterns
@@ -131,8 +131,11 @@ file_put_contents('/tmp/debug.log', print_r($user, true));
 // ❌ Also bad — /tmp survives between requests on some hosts, get rotated nowhere
 file_put_contents(APPPATH . 'logs/my_debug.log', $email . "\n");
 
-// ✅ CI's logger respects threshold + rotation
+// ✅ CI's logger respects threshold + rotation (but is OFF in production — see perfex-core-apis)
 log_message('debug', 'my_module: processed user id=' . $user_id);
+
+// ✅ For anything ops must be able to find on a live install
+log_activity('my_module: token consumed for contact ' . $contact_id);
 ```
 
 Rules:
@@ -156,10 +159,17 @@ Applies to admin and client-area views.
 
 ## 8. CSRF
 
-Perfex has CSRF built in (`config/config.php` → `$config['csrf_protection'] = TRUE`). It injects tokens into forms automatically via CI. BUT:
+Perfex has CSRF built in (`APP_CSRF_PROTECTION` in `application/config/app-config.php`, read by `config.php`; also force-disabled for any URI containing `gateways/`). CI injects the token into `form_open()` forms automatically. BUT:
 
-- Raw AJAX requests must include the CSRF token manually: read from `csrf_hash()` / `get_cookie('csrf_cookie_name')`.
-- Webhook endpoints hit by external services need CSRF **excluded**. Add to `csrf_exclude_uris` in `config.php` — keyed per environment, not globally.
+- **Raw AJAX requests** must send the token. Core exposes it as a JS global on every admin/client page: `csrfData = {token_name, hash, formatted}` (from `get_csrf_for_ajax()`), and core's own `$.ajaxSetup` already appends it to jQuery POSTs. For `fetch()`/XHR you add it yourself:
+  ```js
+  const body = new URLSearchParams(payload);
+  body.append(csrfData.token_name, csrfData.hash);     // must be a POST field — CI reads $_POST, not JSON bodies or headers
+  fetch(url, { method: 'POST', body, credentials: 'same-origin' });
+  ```
+  A JSON body fails no matter what you put in it: CI3's `csrf_verify()` only looks at `$_POST[<token_name>]` against the cookie. Perfex answers **419 Page Expired** when `X-Requested-With: XMLHttpRequest` is set (jQuery) and 403 otherwise (bare `fetch()`).
+  Server-side the equivalents are `$this->security->get_csrf_token_name()` / `$this->security->get_csrf_hash()`. There is no standalone `csrf_hash()` helper.
+- **Webhook endpoints** hit by external services need CSRF **excluded**. Ship the list inside the module — core's `InitModules` hook merges it for you (see §12).
 
 ## 9. Input validation — don't trust client
 
@@ -177,7 +187,7 @@ Never `$this->input->post('amount')` then stuff it into an UPDATE without type-c
 
 ## 10. HTML output
 
-`html_purify()` over raw output of user-supplied HTML. `htmlspecialchars()` (aliased as `esc()` in some Perfex versions) for text fields in templates.
+`html_purify()` over raw output of user-supplied HTML. For text fields in templates use `e($value)` — Perfex defines a Laravel-style `e()` in `application/config/hooks.php` (`htmlspecialchars` with `ENT_QUOTES | ENT_SUBSTITUTE`, UTF-8). There is no `esc()`.
 
 ## 11. Deserialization vulnerability (Perfex 3.4.1 patch)
 
@@ -190,19 +200,32 @@ Perfex 3.4.1 patched a critical **unauthenticated remote code execution via inse
   ```
 - Audit any third-party libraries your module bundles for the same pattern.
 
-## 12. CSRF exclusion via filter hook
+## 12. CSRF exclusion — module config file
 
-For module-owned webhook endpoints, prefer the filter hook over editing `config.php` directly:
+For module-owned webhook endpoints, the canonical mechanism is a config file in the module. `application/hooks/InitModules.php` reads it for every valid module and merges it into the `csrf_exclude_uris` filter:
 
 ```php
-// In module_name.php — cleaner than manual config.php editing
+// modules/my_module/config/csrf_exclude_uris.php
+defined('BASEPATH') or exit('No direct script access allowed');
+
+return [
+    'my_module_webhook/callback',
+    'my_module_webhook/callback/[0-9a-z]+',   // entries are regex, anchored ^…$ and case-insensitive
+];
+```
+
+Entries are matched with `preg_match('#^<entry>$#i', $uri)` against the URI string (no leading slash, no `index.php`) — so `(:any)` route wildcards do **not** work; use regex like core does (`'api\/.+'`, `'forms/wtl/[0-9a-z]+'`).
+
+Equivalent by hand, if you need the list computed at runtime:
+
+```php
 hooks()->add_filter('csrf_exclude_uris', function ($uris) {
     $uris[] = 'my_module_webhook/callback';
     return $uris;
 });
 ```
 
-This is self-contained in your module and removed automatically on deactivation.
+Both are self-contained in the module and go away with it. Never edit `application/config/config.php` — it's replaced on update. Whichever you use, the excluded endpoint now has **no** request authentication: verify the PSP signature (`hash_equals(hash_hmac(...))`) before touching the payload, and make it idempotent.
 
 ## Related skills
 
@@ -210,10 +233,14 @@ This is self-contained in your module and removed automatically on deactivation.
 - **`perfex-database`** — the atomic UPDATE with `affected_rows() === 1` pattern lives there in DDL form.
 - **`perfex-email`** — PII-safe logging applies equally to email send attempts; don't log recipient addresses on failure.
 - **`perfex-theme`** — `target="_blank"` + `rel="noopener noreferrer"` and CSRF exclusions for theme-level form endpoints.
-- **`perfex-payment-gateway`** — webhook CSRF exclusion and signature verification patterns.
+- **`perfex-payment-gateway`** — full webhook controller with signature check, invoice-existence and duplicate-transaction guards.
 
 ## Upstream refs
 
 - Perfex module security (direct-access prevention, path-traversal guards): https://help.perfexcrm.com/module-security/
 - OWASP token design: https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html
 - CI3 security: https://codeigniter.com/userguide3/libraries/security.html
+
+---
+
+*Verified against Perfex CRM 3.4.0 core source on 2026-09-15 with `scripts/verify-against-core.sh`. Version-specific notes in the text are from official changelogs.*

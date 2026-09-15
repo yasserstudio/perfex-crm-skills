@@ -4,19 +4,35 @@ Per-skill versions, aligned to repo tags. Agents consuming these skills can comp
 
 | Skill | Version | Last Updated | Repo Tag |
 |---|---|---|---|
-| `perfex-core-apis` | 1.4.0 | 2026-05-16 | v1.4.0 |
-| `perfex-module-dev` | 1.4.0 | 2026-05-16 | v1.4.0 |
-| `perfex-database` | 1.4.0 | 2026-05-16 | v1.4.0 |
-| `perfex-security` | 1.4.0 | 2026-05-16 | v1.4.0 |
-| `perfex-email` | 1.4.0 | 2026-05-16 | v1.4.0 |
-| `perfex-customfields` | 1.4.0 | 2026-05-16 | v1.4.0 |
-| `perfex-theme` | 1.4.0 | 2026-05-16 | v1.4.0 |
-| `perfex-payment-gateway` | 1.4.0 | 2026-05-16 | v1.4.0 |
-| `perfex-pdf` | 1.4.0 | 2026-05-16 | v1.4.0 |
+| `perfex-core-apis` | 1.5.0 | 2026-09-15 | v1.5.0 |
+| `perfex-module-dev` | 1.5.0 | 2026-09-15 | v1.5.0 |
+| `perfex-database` | 1.5.0 | 2026-09-15 | v1.5.0 |
+| `perfex-security` | 1.5.0 | 2026-09-15 | v1.5.0 |
+| `perfex-email` | 1.5.0 | 2026-09-15 | v1.5.0 |
+| `perfex-customfields` | 1.5.0 | 2026-09-15 | v1.5.0 |
+| `perfex-theme` | 1.5.0 | 2026-09-15 | v1.5.0 |
+| `perfex-payment-gateway` | 1.5.0 | 2026-09-15 | v1.5.0 |
+| `perfex-pdf` | 1.5.0 | 2026-09-15 | v1.5.0 |
 
 Repo-wide tag in the last column reflects the release where this skill last appeared at its current version. See [CHANGELOG.md](CHANGELOG.md) for full repo release notes.
 
 ## Recent changes
+
+### 2026-09-15 — v1.5.0
+
+"Verified against core" release. Every skill audited line-by-line against Perfex 3.4.0 source (not just help.perfexcrm.com); 14 fabricated-but-plausible APIs corrected, canonical mechanisms added, and a reusable verifier shipped so this can't regress silently. All 9 skills → 1.5.0.
+
+- **Fixed:** `perfex-database` — Perfex *does* have a module migration system (`App_module_migration`); the old "roll your own on `app_init`" is now the drift-repair fallback.
+- **Fixed:** `perfex-module-dev` — `tblmodules.installed_version` (not `tbloptions`), `config/routes.php` (no `app_routes` filter), `language/<lang>/<m>_lang.php` + `register_language_files()`.
+- **Fixed:** `perfex-customfields` — `get_custom_field_value()` accepts a slug; `render_custom_fields()` 3rd arg is `$where`; `options` is comma-separated (was stated as newline); values need `fieldto`; real type list (`date_picker`/`date_picker_time`, no `date`/`datetime`/`file`); real column list (no `show_on_picker`/`has_permission_view`/`permission_view`).
+- **Fixed:** `perfex-pdf` — `items_table_class` filter (no `items_table_columns`); `my_` prefix is global.
+- **Fixed:** `perfex-payment-gateway` — real `$data` keys (no `currency` object), `addPayment()`, `App_Controller` webhook, underscores allowed in `setId()`.
+- **Fixed:** `perfex-security` — `get_csrf_for_ajax()`/`csrfData` (no `csrf_hash()`; `e()` exists, `esc()` doesn't), CSRF exclusions are regexes, JSON bodies can't carry the token.
+- **Fixed:** `perfex-email` — `smtp_debug` (no `mail_debug`), `smtp_timeout` is already 30.
+- **Fixed:** `perfex-core-apis` — `after_client_register` (no `clients_register_form_fields`).
+- **Added:** module `config/csrf_exclude_uris.php`, theme `functions.php` + `register_theme_assets_hook()`, `add_module_support('my_prefixed_view_files')`, hook payload table + `accepted_args`, `log_message()` no-op in production → `log_activity()`, migration-file-per-version-bump, manual Upgrade Database, `pdf_construct` fires after `setFont()`, email template rows are lazily created, `_l()` in merge fields uses the sender's language, webhook invoice/duplicate guards, server-side gateway re-validation, processing fees.
+- **Added (from review):** consecutive migration numbering (`migration_sequence_gap`), module `routes.php` only matches its own first segment, `payment_attempt` is an object + `payment_attempt_reference` flow, `processingFees` flag, `transaction_exists()`, `gateways/` CSRF bypass, 419 vs 403, theme asset deps must be in the same group, `core_file()`/`core_version()` busting, mail engine selection, `custom.css` needs `app_customers_head()` in custom themes.
+- **Infra:** `scripts/verify-against-core.sh` (functions incl. camelCase methods, hooks by actual `do_action`/`apply_filters` call, tables, columns, config keys) + allowlist + denylist of names that must *not* exist; "Verified against" footer on every skill.
 
 ### 2026-05-16 — v1.4.0
 

@@ -4,7 +4,7 @@ description: Use whenever the user is building or debugging a Perfex CRM custom 
 license: MIT
 metadata:
   author: yasserstudio
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # Perfex Custom Themes & Client Area
@@ -15,44 +15,63 @@ Perfex's client area supports custom themes under `assets/themes/<theme_name>/` 
 
 ## Theme folder layout
 
-```
-assets/themes/my_theme/
-├── css/
-│   └── theme.css
-├── js/
-│   └── theme.js
-└── images/
-    └── logo.svg
+A client-area theme is a folder under `application/views/themes/<theme_name>/`. Core loads `functions.php` from the **active** theme on every request (`InitHook.php`, right after module init files), so that file is your entry point — the theme equivalent of a module's `my_module.php`.
 
+```
 application/views/themes/my_theme/
-├── includes/
-│   └── head.php
-├── layouts/
-│   └── default.php
-└── (override any core view by matching path)
+├── functions.php              # hooks, menu items, asset registration — REQUIRED
+├── head.php                   # <head> — usually copied from themes/perfex/ then edited
+├── footer.php
+├── index.php
+├── template_parts/            # navigation.php, etc.
+└── views/                     # override any core client view by matching filename
+
+assets/themes/my_theme/        # your CSS/JS/images (any path works; this is the convention)
 ```
 
-Activate via Setup → Settings → Customer Area Theme.
+Start by copying `application/views/themes/perfex/` wholesale, then delete what you don't override — it's the only complete, current reference. Activate via Setup → Settings → Customers → Theme.
 
-## Asset loading — use the hooks, not raw `<link>`
+## Asset loading — `register_theme_assets_hook()`, not raw `<link>`
+
+Core's own theme registers assets through the `App_css` / `App_scripts` registries, and so should yours. `functions.php`:
 
 ```php
-// In your theme's functions.php or a companion module
-hooks()->add_action('app_customers_head', 'my_theme_inject_css');
-hooks()->add_action('app_customers_footer', 'my_theme_inject_js');
+<?php
+defined('BASEPATH') or exit('No direct script access allowed');
 
-function my_theme_inject_css() {
-    $url = base_url('assets/themes/my_theme/css/theme.css');
-    echo '<link rel="stylesheet" href="' . $url . '?v=' . filemtime(FCPATH . 'assets/themes/my_theme/css/theme.css') . '">';
-}
+// Required: core's head hook, plus the default client menu unless you build your own
+hooks()->add_action('app_customers_head', 'app_theme_head_hook');
+hooks()->add_action('clients_init', 'add_default_theme_menu_items');
 
-function my_theme_inject_js() {
-    $url = base_url('assets/themes/my_theme/js/theme.js');
-    echo '<script src="' . $url . '?v=' . filemtime(FCPATH . 'assets/themes/my_theme/js/theme.js') . '" defer></script>';
+register_theme_assets_hook('my_theme_assets');   // fires on `app_client_assets`, priority 1
+
+function my_theme_assets()
+{
+    $CI = &get_instance();
+
+    // theme() registers into the customers-area group; add() with an explicit group works too
+    $CI->app_css->theme('my-theme-css', 'assets/themes/my_theme/css/theme.css');
+    $CI->app_scripts->theme('my-theme-js', [
+        'path'       => 'assets/themes/my_theme/js/theme.js',
+        'attributes' => ['defer'],
+    ], ['theme-global-js']);                         // deps: load after the client-area core scripts
+
+    // Keep the core plugins the client area needs (datatables, validation, selectpicker...)
+    $group = $CI->app_scripts->default_theme_group();
+    add_datatables_js_assets($group);
+    add_jquery_validation_js_assets($group);
+    add_bootstrap_select_js_assets($group);
 }
 ```
 
-Why cache-bust with `filemtime()`: Perfex does NOT version theme assets. Without a cache-buster, browsers will serve stale CSS to signed-in users across deploys.
+`head.php` then emits the CSS with `<?= compile_theme_css(); ?>` and `footer.php` emits the scripts via `<?php app_customers_footer(); ?>` (which calls `compile_theme_scripts()` and fires the `app_customers_footer` hook) — copy those calls from the `perfex` theme.
+
+What the registry does for you — and two traps:
+- **Cache-busting:** a raw path gets `?v=<app version>` — and only that. The `time()`-in-development bust and the `.min` swap ("use minified files" setting) happen **only** when you go through `core_file()` / `core_version()` the way the stock theme does: `$CI->app_css->theme('x', base_url($CI->app_css->core_file('assets/themes/my_theme/css', 'theme.css')) . '?v=' . $CI->app_css->core_version())`. `'version'` in `$data` is a boolean toggle, not a value. For per-file busting on a raw path, append your own query: `'path' => '…/theme.css?t=' . filemtime(FCPATH . '…/theme.css')` (the registry appends `&v=` correctly).
+- **Dependencies must exist in the same group, or your asset is silently dropped.** `all_deps()` gives up on a handle whose dep isn't registered in that group — no error, no `<script>` tag. Admin handles (`app-js`, `app-css`) are not in the customers group; the client-area handles are `common-js`, `theme-global-js`, `theme-clients-js`. Depend on those.
+- **Dedup** — module assets and theme assets don't double-load.
+
+Only fall back to echoing raw `<link>`/`<script>` from `app_customers_head` / `app_customers_footer` for third-party snippets that can't live in the registry (inline config blobs, GTM, etc.).
 
 ## jQuery Validate + submit button name — the "Pay Now" bug
 
@@ -81,11 +100,9 @@ Then check `$_POST['action']` server-side. This is the pattern used in a product
 
 ## Overriding a core view
 
-Perfex resolves views by this order:
-1. `application/views/themes/<active_theme>/<path>`
-2. `application/views/<path>`
+Client-area views are loaded from `application/views/themes/<active_theme>/views/<name>.php`. To override the client dashboard, copy `application/views/themes/perfex/views/home.php` to `application/views/themes/my_theme/views/home.php` and edit.
 
-To override the client dashboard, copy `application/views/themes/perfex/clients/dashboard.php` (or the default theme) to `application/views/themes/my_theme/clients/dashboard.php` and edit.
+For a *small* change to a view in the stock `perfex` theme (or any core/admin view), use the `my_` prefix instead of a full theme: `App_Loader` checks for `my_<file>.php` next to every view before loading the original — `views/my_home.php`, `views/my_invoicehtml.php`, `admin/invoices/my_invoice.php`. Survives updates, no theme switch needed. Module views get the same treatment only if the module calls `add_module_support($module, 'my_prefixed_view_files')`.
 
 **Don't edit core views in place.** They'll be blown away on Perfex update.
 
@@ -169,7 +186,7 @@ Two built-in methods for CSS customization that survive Perfex core updates:
 
 ### Method 1: `assets/css/custom.css` file
 
-Create `assets/css/custom.css` in the Perfex root. Perfex auto-loads this file after all other CSS — no hook registration needed. Persists through core updates.
+Create `assets/css/custom.css` in the Perfex root — no hook needed, survives updates. Admin loads it through the asset registry (`init_admin_assets()`, after `app-css`); the client area loads it from `app_customers_head()`, which the stock theme's `head.php` calls. **A custom theme that doesn't call `app_customers_head()` in its `head.php` loses `custom.css`** (and every module that injects into that hook) — keep that call.
 
 ```css
 /* assets/css/custom.css */
@@ -187,10 +204,10 @@ Stored in the database — survives file-based updates. Preferred for non-develo
 
 ### When to use hooks instead
 
-Use `app_customers_head` / `app_admin_head` hooks (documented above) when:
-- You need cache-busting with `filemtime()`
+Use the asset registry (`register_theme_assets_hook()` / `$CI->app_css->add(..., 'admin')`) when:
 - Your CSS is module-scoped and should only load when the module is active
-- You're shipping a full custom theme with its own asset pipeline
+- You need dependency ordering against core scripts
+- You're shipping a full custom theme
 
 ## Overriding Perfex's Bootstrap 3 — specificity wars
 
@@ -257,7 +274,8 @@ Doesn't need Perfex to opt in — your `@layer mytheme` wins against any unlayer
 
 | Symptom | Likely cause |
 |---|---|
-| Stale CSS after deploy | Missing `?v=filemtime()` cache-bust |
+| Stale CSS after deploy | Raw paths bust on app version only — use `core_file()`/`core_version()` or append `?t=filemtime()` |
+| Registered script never appears in the page | Its `$deps` handle isn't in the customers group (`app-js` is admin-only) — depend on `theme-global-js` |
 | POST missing submit button name | jQuery Validate stripping; use hidden action input |
 | View not picked up | Wrong theme active, or path case mismatch on Linux |
 | Language key shows raw (`onboarding_save` literal) | Language file not loaded, or cached by CI loader |
@@ -265,7 +283,7 @@ Doesn't need Perfex to opt in — your `@layer mytheme` wins against any unlayer
 
 ## Related skills
 
-- **`perfex-core-apis`** — `app_customers_head` / `app_admin_head` hooks are the supported asset-injection points.
+- **`perfex-core-apis`** — hook mechanics (`accepted_args`), `add_module_support()`.
 - **`perfex-security`** — `target="_blank"` + `rel="noopener noreferrer"` and CSRF exclusions for theme-level webhook-style routes.
 - **`perfex-module-dev`** — themes usually ship with a companion module for registering language keys and hooks.
 
@@ -274,3 +292,7 @@ Doesn't need Perfex to opt in — your `@layer mytheme` wins against any unlayer
 - Perfex customization guides: https://help.perfexcrm.com/category/customization/
 - Applying custom CSS styles (`custom.css` + Theme Style module): https://help.perfexcrm.com/applying-custom-css-styles/
 - jQuery Validate: https://jqueryvalidation.org/
+
+---
+
+*Verified against Perfex CRM 3.4.0 core source on 2026-09-15 with `scripts/verify-against-core.sh`. Version-specific notes in the text are from official changelogs.*

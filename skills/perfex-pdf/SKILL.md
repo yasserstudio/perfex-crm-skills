@@ -4,7 +4,7 @@ description: Use whenever the user is customizing, overriding, or debugging PDF 
 license: MIT
 metadata:
   author: yasserstudio
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # Perfex PDF Customization
@@ -37,6 +37,8 @@ To customize a PDF without touching core files:
 4. Edit the `my_` version
 
 Perfex checks for the `my_` prefixed version first. This survives core updates — the only risk is if Perfex makes "huge changes" to the template structure in a major release.
+
+This is not PDF-specific: `App_Loader` applies the `my_` lookup to **every** core view (`my_invoicehtml.php`, `my_dashboard.php`…), and to module views when the module calls `add_module_support($module, 'my_prefixed_view_files')`. See `perfex-theme` and `perfex-module-dev`.
 
 ## TCPDF basics
 
@@ -82,7 +84,28 @@ Configure default font at **Setup → Settings → PDF**.
 $pdf->SetFont('dejavusans', '', 10);
 ```
 
-If the PDF shows boxes or blank chars, the font doesn't cover the character set. Switch to the appropriate font above.
+If the PDF shows boxes or blank chars, the font doesn't cover the character set. Switch to the appropriate font above. The Setup → Settings → PDF dropdown is built by `get_pdf_fonts_list()`, which scans TCPDF's own font directory — only fonts that exist there are selectable.
+
+### Custom / brand fonts — register before `setFont()`, and only what you use
+
+Two traps, both from production:
+
+1. **TCPDF's font directory is inside `application/vendor/`, which a Perfex upgrade replaces.** A font you drop in there disappears on the next update and every PDF dies with `Could not include font definition file`. Keep custom fonts under your theme/module and register them with a full path: `$pdf->AddFont('brandsans', '', FCPATH . 'assets/themes/my_theme/fonts/brandsans.php')`.
+2. **The `pdf_construct` hook fires *after* the default `setFont()`.** `App_pdf::__construct()` calls `setFont(get_option('pdf_font'))` first, then `do_action('pdf_construct', ['pdf_instance' => $pdf, 'type' => $type])`. So if the *default* PDF font is a custom one, registering it in `pdf_construct` is too late — the constructor has already fataled. `pdf_construct` is fine for fonts a template switches to later; for a custom default font, either extend `App_pdf` or keep the default a stock font and `SetFont()` your brand font at the top of `my_invoicepdf.php`.
+
+Register only the family a document actually draws with. TCPDF embeds every registered font whether or not it's used — registering a whole brand family put ~90 KB of unused weights on every invoice.
+
+### PDF lifecycle hooks
+
+| Hook | Fires | Payload |
+|---|---|---|
+| `pdf_construct` | after default font/margins set | `['pdf_instance' => App_pdf, 'type' => 'invoice'…]` |
+| `pdf_header` | inside `Header()` | same |
+| `pdf_footer` | inside `Footer()` | same |
+| `pdf_close` | before output | same |
+| `<type>_pdf_build_path` (filter) | when building the file path for attachments | path string |
+
+All actions receive one array — no `accepted_args` needed.
 
 ## Adding custom data to a PDF template
 
@@ -109,23 +132,42 @@ $pdf->Cell(0, 5, 'Tax ID: ' . $tax_id, 0, 1, 'L');
 
 ## Items table customization (`App_items_table`)
 
-The line-items table (quantity, description, rate, total) is rendered by `application/libraries/App_items_table.php`. This class handles both HTML (invoice preview) and PDF output.
+The line-items table (qty, description, rate, tax, amount) is rendered by `application/libraries/App_items_table.php`, which extends the abstract `App_items_table_template`. It handles **both** HTML preview and PDF output; `$for` is `'html'` or `'pdf'`.
 
-To customize columns:
+There is **no column-config filter** (no `items_table_columns`). The supported extension point is the `items_table_class` filter: return your own subclass and override the three abstract methods — `items()`, `html_headings()`, `pdf_headings()`.
 
 ```php
-// In your module or a custom override
-hooks()->add_filter('items_table_columns', function ($columns) {
-    // Add a custom column
-    $columns['sku'] = [
-        'name'  => 'SKU',
-        'width' => '10%',
-    ];
-    return $columns;
-});
+// modules/my_module/libraries/My_items_table.php
+class My_items_table extends App_items_table
+{
+    public function pdf_headings()
+    {
+        // Return the <tr> of <th> cells for the PDF. Copy the parent
+        // implementation and add/remove columns; widths are percentages.
+        return parent::pdf_headings();
+    }
+
+    public function items()
+    {
+        // Build each <tr>. $this->items holds the rows; $this->type is
+        // 'invoice' | 'estimate' | 'proposal' | 'credit_note'; $this->for is 'html' | 'pdf'.
+        return parent::items();
+    }
+}
+
+// modules/my_module/my_module.php
+hooks()->add_filter('items_table_class', function ($class, $transaction, $type, $for, $admin_preview) {
+    if ($type !== 'invoice') {
+        return $class;                       // leave estimates/proposals alone
+    }
+    include_once module_libs_path('my_module') . 'My_items_table.php';
+    return new My_items_table($transaction, $type, $for, $admin_preview);
+}, 10, 5);
 ```
 
-For PDF-only column changes, check context inside the filter or override the `App_items_table` class directly (copy to `application/libraries/App_items_table.php` — but this doesn't survive updates; prefer hooks).
+`get_items_table_data()` in `sales_helper.php` runs this filter and `show_error()`s if what you return isn't an `App_items_table_template`. Smaller tweaks have their own filters: `item_description_td_width` (default `38`, percent), `item_tax_table_row`, `show_tax_per_item`, `items_table_amounts_exclude_currency_symbol`.
+
+Don't copy `App_items_table.php` over the core file — it's overwritten on update and the filter exists precisely so you don't have to.
 
 ## PDF heading text
 
@@ -176,7 +218,7 @@ Admin users can force output in the customer's language via **Setup → Settings
 - **Logo not showing** — path must be absolute filesystem path for `$pdf->Image()`, not a URL. Use `FCPATH . 'uploads/company/logo.png'`.
 - **Arabic text reversed** — TCPDF needs RTL direction set: `$pdf->setRTL(true)` before writing Arabic content. Reset with `$pdf->setRTL(false)` after.
 - **Custom CSS ignored** — TCPDF supports a limited subset of HTML/CSS. No flexbox, no grid, no float. Use `<table>` for layout. Inline styles only (`style=""` attributes).
-- **Items table changes don't appear in PDF** — the `items_table_columns` filter affects both HTML and PDF. If you only see changes in HTML preview but not PDF, the PDF template may be using a hardcoded table instead of `App_items_table`. Check your `my_invoicepdf.php`.
+- **Items table changes appear in HTML preview but not the PDF** — your `items_table_class` subclass overrode `html_headings()` but not `pdf_headings()` (or `items()` branches on `$this->for`). Both surfaces come from the same class; override both.
 - **`writeHTML` renders corrupted** — HTML must be well-formed XHTML (closed tags, quoted attributes). TCPDF parser is strict. Use `htmlspecialchars()` on user data.
 
 ## Related skills
@@ -191,3 +233,7 @@ Admin users can force output in the customer's language via **Setup → Settings
 - Perfex PDF customization: https://help.perfexcrm.com/pdf-customization/
 - TCPDF documentation: https://tcpdf.org/docs/srcdoc/TCPDF/class-TCPDF/
 - TCPDF examples: https://tcpdf.org/examples/
+
+---
+
+*Verified against Perfex CRM 3.4.0 core source on 2026-09-15 with `scripts/verify-against-core.sh`. Version-specific notes in the text are from official changelogs.*

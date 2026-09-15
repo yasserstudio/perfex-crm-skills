@@ -4,7 +4,7 @@ description: Use whenever the user is creating, modifying, or debugging a Perfex
 license: MIT
 metadata:
   author: yasserstudio
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # Perfex Module Development
@@ -30,15 +30,19 @@ modules/my_module/
 │   ├── index.php
 │   └── clients/
 │       └── index.php
+├── migrations/
+│   └── 110_version_110.php    # one per Version: bump, consecutive numbers (see perfex-database)
 ├── language/
-│   ├── english.php            # returns `$lang` array
-│   ├── french.php
-│   └── arabic.php
+│   ├── english/
+│   │   └── my_module_lang.php # $lang['key'] = '...'; loaded by register_language_files()
+│   └── french/
+│       └── my_module_lang.php
 ├── assets/
 │   ├── css/
 │   └── js/
 └── config/
-    └── my_module.php          # optional config array
+    ├── routes.php             # optional: $route[...] entries, auto-loaded by HMVC
+    └── csrf_exclude_uris.php  # optional: return [...] of webhook URIs (see perfex-security)
 ```
 
 ## Module entry file (`my_module.php`)
@@ -58,7 +62,10 @@ Author: Your Name
 define('MY_MODULE_NAME', 'my_module');
 
 hooks()->add_action('admin_init', 'my_module_init_menu_items');
-hooks()->add_action('app_init', 'my_module_load_language');
+
+// Loads modules/my_module/language/<active_lang>/my_module_lang.php for every request.
+// Pass a second array arg to load more than one file from that folder.
+register_language_files(MY_MODULE_NAME, [MY_MODULE_NAME]);
 
 register_activation_hook(MY_MODULE_NAME, 'my_module_activation_hook');
 register_deactivation_hook(MY_MODULE_NAME, 'my_module_deactivation_hook');
@@ -77,12 +84,9 @@ function my_module_init_menu_items() {
         'icon'     => 'fa fa-cogs',
     ]);
 }
-
-function my_module_load_language() {
-    $CI =& get_instance();
-    $CI->lang->load('my_module/my_module');
-}
 ```
+
+`register_language_files()` is the supported way to load module language files — it handles the active language, falls back to English, and (unlike a manual `$CI->lang->load()` on `app_init`) doesn't need you to know the CI loader's path rules.
 
 The comment block at the top is **not optional** — Perfex parses it to display module metadata. Missing `Version:` and the module won't show up as installable.
 
@@ -116,16 +120,23 @@ class My_module extends AdminController {
 
 ## Routes
 
-Perfex auto-routes based on CI convention: `modules/my_module/controllers/My_module.php::index()` is reachable at `admin/my_module`. For custom routes, edit `application/config/routes.php` OR use `hooks()->add_filter('app_routes', ...)`:
+Perfex auto-routes based on CI/HMVC convention: `modules/my_module/controllers/My_module.php::index()` is reachable at `admin/my_module` (admin controllers) or `my_module` (client controllers). For custom routes, ship a **module-owned** `config/routes.php` — HMVC loads it automatically:
 
 ```php
-hooks()->add_filter('app_routes', 'my_module_routes');
+// modules/my_module/config/routes.php
+defined('BASEPATH') or exit('No direct script access allowed');
 
-function my_module_routes($routes) {
-    $routes['my_module/custom/(:num)'] = 'my_module/custom/$1';
-    return $routes;
-}
+$route['my_module/custom/(:num)'] = 'my_module/custom/$1';
 ```
+
+**A module's `routes.php` is only consulted when the first URI segment is the module name** (HMVC's `Modules::parse_routes()` looks in `modules/<segment1>/config/routes.php`). So `$route['book/(:any)']` inside `modules/my_module/config/routes.php` never matches — `book/abc` looks in `modules/book/`. Vanity URLs go in `application/config/my_routes.php`, which core includes if present and which survives updates:
+
+```php
+// application/config/my_routes.php
+$route['book/([a-zA-Z0-9]+)'] = 'my_module/my_module_public/hash/$1';
+```
+
+Never edit `application/config/routes.php` — it's overwritten on update. There is no `app_routes` filter hook.
 
 ## Views
 
@@ -148,6 +159,17 @@ Inside `views/my_module/index.php`:
 
 `init_head()` and `init_tail()` inject the admin shell. Skip them on partials/AJAX responses.
 
+### Let admins override your views without editing them
+
+Core views can be overridden by dropping a `my_`-prefixed copy next to them (`my_index.php` beside `index.php` — see `perfex-theme`). Module views get the same treatment **only if the module opts in**:
+
+```php
+// my_module.php
+add_module_support(MY_MODULE_NAME, 'my_prefixed_view_files');
+```
+
+Without this line, `App_Loader` skips the `my_` lookup for anything under `modules/my_module/views/`. Opt in for any module you ship to other people — it's the difference between "customer edits your file and loses it on update" and a clean override. `my_prefixed_view_files` is the only feature flag core recognizes.
+
 ## Language files
 
 ```php
@@ -159,7 +181,7 @@ $lang['my_module_confirm_delete'] = 'Delete this item?';
 
 **Never** leave a closing `?>` tag in a language file — if you append keys programmatically later, the closing tag will break the append. This is explicitly a Perfex convention.
 
-Load a file with `$this->lang->load('my_module/my_module');`.
+Register with `register_language_files('my_module', ['my_module'])` in the entry file (see above). The filename must end in `_lang.php`; the folder name is the Perfex language name (`english`, `french`, `arabic`…). If the active language folder has no file, Perfex loads the English one. Admins can add `language/<lang>/custom_lang.php` inside your module to override strings without touching your files — it's loaded after yours.
 
 **CI loader caches by filename.** If you force-reload a language file for multi-locale switching, use direct `include()` and merge into `$this->lang->language` yourself — `$this->lang->load()` will return cached strings on second call.
 
@@ -178,9 +200,14 @@ $CI->db->query('DROP TABLE IF EXISTS ' . db_prefix() . 'my_module_items');
 delete_option('my_module_setting');
 ```
 
-## Module version bumping
+## Module version bumping and schema upgrades
 
-Bump `Version:` in the header comment whenever you change install.php. Perfex stores installed version in `tbloptions` (key `my_module_module`) and runs an upgrade path if versions differ — you must implement that path yourself.
+Perfex records the header `Version:` in **`tblmodules.installed_version`** on first activation. When you later ship a higher `Version:`, Setup → Modules shows an **Upgrade Database** link next to the module; clicking it runs every `modules/my_module/migrations/NNN_version_NNN.php` above the installed number (see `perfex-database` for the file format).
+
+- The activation hook (and therefore `install.php`) fires on **every** activation — deactivate/reactivate re-runs it. `installed_version` is only written the first time. That's why `install.php` must be fully idempotent, and why later schema changes belong in `migrations/`, not appended to `install.php` (a reactivate would otherwise re-apply them out of order).
+- The upgrade is **manual** — a deploy doesn't trigger it. Put "click Upgrade Database" in your release notes.
+- Only uninstall deletes the `tblmodules` row (and runs `uninstall.php`). Uninstalling is the only way to get `install.php`'s "fresh install" path again.
+- Version numbers map to migration numbers by stripping dots (`1.1.2` → `112`), and pending migrations must be **consecutive** — bump the last component by one per migration (see `perfex-database`).
 
 ## Inter-module dependencies
 
@@ -298,3 +325,7 @@ This is cleaner than `hooks()->add_action('after_cron_run', ...)` and makes the 
 - Common module functions (`register_activation_hook`, `register_cron_task`, `register_payment_gateway`): https://help.perfexcrm.com/common-module-functions/
 - Module security (direct-access prevention, path-traversal guards): https://help.perfexcrm.com/module-security/
 - CI3 controllers: https://codeigniter.com/userguide3/general/controllers.html
+
+---
+
+*Verified against Perfex CRM 3.4.0 core source on 2026-09-15 with `scripts/verify-against-core.sh`. Version-specific notes in the text are from official changelogs.*

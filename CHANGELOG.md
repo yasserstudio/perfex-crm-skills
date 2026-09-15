@@ -4,6 +4,51 @@ All notable changes to this repo are documented here. The format is based on [Ke
 
 > **Why versioning matters for skills:** the `description` field in each SKILL.md frontmatter is what Claude uses to decide when to trigger the skill. A description change is a behavior change. This changelog flags triggering-relevant changes explicitly so users who pin to a tag can audit what their agent will do differently after an upgrade.
 
+## [1.5.0] — 2026-09-15
+
+**Theme: verified against core.** v1.4.0 was checked against the official docs; this release was checked against Perfex 3.4.0 *source*, which surfaced 14 claims that were plausible, documented nowhere, and wrong. All are listed under **Fixed** below so anyone who shipped code on them can grep for it. Bump is MINOR: none of the README's eight hard rules changed direction, and every description change adds trigger keywords except where a keyword named an API that doesn't exist.
+
+### Fixed (factual — an agent following v1.4.0 would write broken code)
+
+- **`perfex-database`: "Perfex has no built-in migration system"** — it does. `modules/<m>/migrations/NNN_version_NNN.php` classes extending `App_module_migration`, driven by the `Version:` header, run from Setup → Modules → *Upgrade Database*. The `app_init` pattern is kept as a drift-repair fallback only.
+- **`perfex-module-dev`: installed version "in `tbloptions` key `my_module_module`"** — it's `tblmodules.installed_version`.
+- **`perfex-module-dev`: `hooks()->add_filter('app_routes', …)`** — no such filter. Use `modules/<m>/config/routes.php` (HMVC auto-loads it) or `application/config/my_routes.php`.
+- **`perfex-module-dev`: language tree `language/english.php`** — it's `language/english/<m>_lang.php`, loaded by `register_language_files()`.
+- **`perfex-customfields`: "`get_custom_field_value()` needs the field ID"** — its second argument is `$field_id_or_slug`.
+- **`perfex-customfields`: `render_custom_fields(..., ['print_only_required' => …, 'only_customer_portal' => …])`** — the third parameter is a `$where` array; those keys exist nowhere. Core passes `['show_on_client_portal' => 1]`.
+- **`perfex-customfields`: "`options` is newline-separated, not comma-separated"** — exactly backwards. Core does `explode(',', $options)`.
+- **`perfex-customfields`: value rows written without `fieldto`** — `tblcustomfieldsvalues.fieldto` is part of the key core filters on; rows without it are invisible to `get_custom_field_value()` and the admin UI.
+- **`perfex-customfields`: types `date`, `datetime`, `file`; columns `show_on_picker`, `has_permission_view`, `permission_view`** — none exist. Real types: `date_picker`, `date_picker_time`; real columns: 18 including `show_on_ticket_form`.
+- **`perfex-pdf`: `items_table_columns` filter** — doesn't exist. Use the `items_table_class` filter and subclass `App_items_table`.
+- **`perfex-payment-gateway`: `$data['currency']` object** — no such key; use `$data['invoice']->currency_name`. Also: record payments with `$this->addPayment()` (handles `paymentmode` + processing fees), webhook controllers extend `App_Controller`, and `setId()` accepts underscores (core ships `paypal_checkout`).
+- **`perfex-security`: `csrf_hash()`** — no such helper; `get_csrf_for_ajax()` / JS `csrfData`. Also: no `esc()` helper (Perfex's escaper is `e()`, defined in `config/hooks.php`); `csrf_exclude_uris` entries are regexes (`(:any)` doesn't work); CI3 only reads the token from `$_POST`, so JSON bodies always 403.
+- **`perfex-email`: `$config['mail_debug']`** — Perfex 3.x sends via PHPMailer; the key is `smtp_debug` (0–4). `smtp_timeout` is already 30 in `config/email.php`.
+- **`perfex-core-apis`: `clients_register_form_fields` hook** — doesn't exist; `after_client_register` / `after_client_register_logged_in` do.
+
+### Added
+
+- **`perfex-database`: module migrations** — file/class naming, version→number mapping (`1.1.2` → `112`), *every* `Version:` bump needs a matching migration file (else `migration_not_found` and the upgrade is stuck), pending numbers must be **consecutive** (`migration_sequence_gap` — so bump the last component by one per migration), upgrades are manual, partial-failure semantics.
+- **`perfex-module-dev`**: `config/csrf_exclude_uris.php` + `config/routes.php` in the tree (a module's `routes.php` only matches URIs whose first segment is the module name — vanity routes go in `my_routes.php`); `add_module_support('my_prefixed_view_files')`; activation hook fires on every activation (so `install.php` re-runs on reactivate); `register_language_files()` English fallback + per-module `custom_lang.php`.
+- **`perfex-core-apis`**: hook payload table for the client/contact/invoice hooks and the `accepted_args` default of 1; **`log_message()` is a no-op in production** (`log_threshold = 0`) → `log_activity()`; `get_csrf_for_ajax()`, `log_activity()`, `add_module_support()` in the helper table.
+- **`perfex-security`**: canonical `modules/<m>/config/csrf_exclude_uris.php`; `csrfData` for `fetch()` (419 for XHR, 403 otherwise); `APP_CSRF_PROTECTION` lives in `app-config.php`; `e()` for escaping; `log_activity()` for traceable events.
+- **`perfex-payment-gateway`**: full `$data` contract incl. `invoiceid`, `payment_attempt` (an object — `->reference` must travel through the PSP round-trip and back into `addPayment()`), `gateway_fee`; processing fees require `public bool $processingFees = true`; webhook with signature check, unknown-invoice guard and `transaction_exists()` dedup; core disables CSRF for any URI containing `gateways/`; core does **not** re-validate `is_payment_mode_allowed_for_invoice()` or currency on POST — do it in `process_payment()`; stale-`paymentmode` fatal on the public invoice URL.
+- **`perfex-pdf`**: `pdf_construct` fires *after* the default `setFont()` (custom default fonts must be registered earlier); TCPDF's font dir is under `vendor/` and is wiped on update; register only the family a document uses; `pdf_header`/`pdf_footer`/`pdf_close`/`<type>_pdf_build_path` table; `items_table_class` example.
+- **`perfex-email`**: mail engine is selectable (Setup → Settings → Email; `codeigniter` is the default, `smtp_debug` only applies to PHPMailer); non-English template rows are created lazily when an admin opens Setup → Email Templates; `prepare()` selects the template by recipient language but never switches CI's language, so `_l()` in merge fields answers in the sender's language; retry cron now uses `register_cron_task()`.
+- **`perfex-theme`**: `functions.php` is the theme entry point; `register_theme_assets_hook()` → `App_css`/`App_scripts` registries; a dep handle that isn't in the customers group (`app-js` is admin-only) drops your asset silently — use `theme-global-js`; `?v=` busting is app-version only unless you go through `core_file()`/`core_version()`; `custom.css` reaches the client area via `app_customers_head()`, so a custom theme must keep that call; `my_` override applies to every core view.
+- **`perfex-customfields`**: `handle_custom_fields_post()`; `get_custom_fields()`; `items_pr` for predefined items; migration numbers for late columns.
+- **Discoverability:** README gains a definition block, a 21-row *Perfex CRM gotcha index* (symptom → cause → skill), a *Last verified* line and four FAQ entries; new root `llms.txt` indexes every skill for AI assistants; the hidden keyword comment was removed.
+- **Infra:** `scripts/verify-against-core.sh <perfex-root>` greps every function and method (camelCase included), hook (by an actual `do_action`/`apply_filters` call, not string presence), table, column and config key the skills mention against a user-supplied Perfex install (nothing from Perfex is shipped). `scripts/verify-allowlist.txt` lists PHP/CI builtins and example placeholders; `scripts/verify-denylist.txt` lists names the skills say do *not* exist and fails if core grows one. Every SKILL.md ends with a "Verified against Perfex 3.4.0 core source" footer.
+
+### Changed
+
+- All 9 skills → 1.5.0. `perfex-customfields` description: trigger keywords now name real types (`date_picker`, `date_picker_time`) and helpers (`get_custom_field_value`, `handle_custom_fields_post`); the invented `date`/`datetime`/`file` keywords were removed.
+- `perfex-email` description: adds `register_cron_task()`.
+- CONTRIBUTING pre-tag checklist and AGENTS.md ground rules now require a `verify-against-core.sh` run against a real install.
+
+### Verified
+
+Line-by-line against Perfex CRM 3.4.0 (`application/`, `modules/`, and a production `database.sql` for `tblcustomfields` / `tblcustomfieldsvalues` columns) on 2026-09-15. `scripts/verify-against-core.sh`: 192 references, 0 missing; a second review pass against stock source caught and fixed 11 further issues in the new text before release (consecutive migrations, `payment_attempt` shape, theme dep groups, mail engine, `e()`, and a wrong `custom.css` claim that would have been a regression).
+
 ## [1.4.0] — 2026-05-16
 
 ### Added

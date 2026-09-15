@@ -1,0 +1,9 @@
+# Functions and hooks the skills explicitly say do NOT exist in Perfex core.
+# The verifier FAILS if any of these is found — that means a skill's negative
+# claim went stale (or was wrong). One name per line, # comments ok.
+csrf_hash
+esc
+items_table_columns
+app_routes
+clients_register_form_fields
+after_contact_added

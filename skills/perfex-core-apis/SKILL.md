@@ -4,7 +4,7 @@ description: Use whenever the user is working inside a Perfex CRM codebase and t
 license: MIT
 metadata:
   author: yasserstudio
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # Perfex Core APIs
@@ -68,7 +68,7 @@ Common core hooks to know:
 - `app_customers_head`, `app_customers_footer` — client area
 - **Individual contacts** (people): `contact_created`, `contact_updated`, `before_delete_contact`, `contact_status_changed`
 - **Client companies**: `after_client_created`, `client_updated`, `before_client_deleted`, `client_status_changed`
-- `clients_register_form_fields` — add fields to client signup
+- `after_client_register` / `after_client_register_logged_in` — after a client self-registers (the second fires only when auto-login is on). There is no `clients_register_form_fields` hook; add signup fields by overriding `views/register.php` in your theme, or with custom fields on `customers`/`contacts`, which the register form already renders.
 - `get_country` — filter country data (added in 3.3.0)
 - `customers_navigation_before_logout` — inject into client nav before logout link (3.2.0)
 - `before_admin_ticket_addreply_tabpanel_content` — inject content in ticket reply tab (3.2.0)
@@ -77,6 +77,28 @@ Common core hooks to know:
 - `estimatepdf_organization_info` — customize estimate PDF org info block (3.2.0)
 
 **Hook timing change (3.2.0):** `after_invoice_added` now fires **before** the invoice email is sent. If your module listens to this hook and assumes the client already received the email, adjust accordingly.
+
+**Payload shapes differ per hook — and `accepted_args` defaults to 1.** `hooks()` is a WordPress-style implementation (`bainternet/php-hooks`): `add_action($tag, $fn, $priority = 10, $accepted_args = 1)`. If a hook fires with two arguments and you don't pass `$accepted_args = 2`, your callback silently receives only the first.
+
+| Hook | Callback receives |
+|---|---|
+| `contact_created` | `$contact_id` |
+| `contact_updated` | `$contact_id, $data` — needs `accepted_args = 2` |
+| `before_delete_contact` | `$contact_id` |
+| `contact_status_changed` | `['id' => …, 'status' => …]` (one array) |
+| `after_client_created` | `['id', 'data', 'contact_data', 'custom_fields', 'groups_in', 'with_contact', …]` (one array) |
+| `client_updated` | `['id', 'data', …]` (one array) |
+| `before_client_deleted` | `$client_id` |
+| `client_status_changed` | `['id' => …, 'status' => …]` (one array) |
+| `before_invoice_added` (filter) | `['data' => …, 'items' => …]` — return the array |
+| `after_invoice_added` | `$invoice_id` |
+
+```php
+hooks()->add_action('contact_updated', function ($id, $data) { /* ... */ }, 10, 2);
+hooks()->add_filter('items_table_class', 'my_items_table', 10, 5);   // 5 args on this one
+```
+
+When in doubt, grep core for `do_action('<name>'` and count the arguments.
 
 **Note the naming inconsistency:** Perfex core uses *both* `after_<thing>_created` *and* plain `<thing>_created` forms inconsistently across entities (e.g., `after_client_created` but `contact_created`). When in doubt, grep the Perfex core source for `do_action\('`. Some community tutorials reference `after_contact_added` — that hook **does not exist in core**; the real name is `contact_created`.
 
@@ -116,6 +138,14 @@ log_message('debug', 'My module: processed ' . $count . ' items');
 
 **Never** `file_put_contents` to dev paths for production debugging. PII and secrets will leak.
 
+**`log_message()` is a no-op in production.** `application/config/config.php` sets `log_threshold = 0` when `ENVIRONMENT === 'production'` (unless `APP_LOG_THRESHOLD` is defined). Nothing you `log_message()` reaches `application/logs/` on a live install — the classic symptom is "my error logging works on staging and vanishes on prod". For anything that must be traceable (refused payments, webhook failures, migration steps) use Perfex's DB-backed activity log:
+
+```php
+log_activity('my_module: webhook rejected for invoice ' . $invoice_id);   // Utilities → Activity Log
+```
+
+`log_activity($description, $staffid = null)` records the acting staff automatically when one is logged in. Keep `log_message()` for debug-level noise you only want in development, or `define('APP_LOG_THRESHOLD', 1)` in `application/config/app-config.php` on installs where you need CI logs.
+
 ## Common helper reference
 
 | Helper | Purpose |
@@ -128,6 +158,9 @@ log_message('debug', 'My module: processed ' . $count . ' items');
 | `get_company_name($client_id)` | Company name from client ID |
 | `html_purify($html)` | HTMLPurifier-clean user-supplied HTML |
 | `app_generate_hash()` | Random secure hash (password-resets etc.) |
+| `log_activity($text)` | DB-backed activity log — works in production, unlike `log_message()` |
+| `get_csrf_for_ajax()` | `['token_name', 'hash', 'formatted']` for hand-rolled AJAX; exposed to JS as `csrfData` |
+| `add_module_support($module, 'my_prefixed_view_files')` | Let admins override your module's views with `my_` copies |
 | `register_cron_task($fn)` | Register a function to run during Perfex cron execution |
 | `register_language_files($module, $langs)` | Register module language files for auto-loading |
 | `module_dir_url($module)` | URL to module's directory |
@@ -180,3 +213,7 @@ Key behaviors:
 - Perfex module basics: https://help.perfexcrm.com/module-basics/
 - CI3 loader: https://codeigniter.com/userguide3/libraries/loader.html
 - CI3 database: https://codeigniter.com/userguide3/database/
+
+---
+
+*Verified against Perfex CRM 3.4.0 core source on 2026-09-15 with `scripts/verify-against-core.sh`. Version-specific notes in the text are from official changelogs.*

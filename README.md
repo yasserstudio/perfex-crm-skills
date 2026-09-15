@@ -1,10 +1,10 @@
 # Perfex CRM Module Development Skills for AI Coding Agents
 
-<!-- keywords: perfex crm, perfex module development, perfex custom fields, perfex payment gateway module, ai coding assistant, claude code perfex, cursor perfex, codex perfex, codeigniter 3 perfex -->
+**perfex-crm-skills** is an open-source set of nine [Agent Skills](https://agentskills.io/specification) that teach AI coding assistants — Claude Code, Cursor, Codex — how Perfex CRM (CodeIgniter 3) actually behaves: its options layer, hooks, module lifecycle, custom fields, payment gateways, PDFs and email. Every rule is verified against Perfex core source and traces to a production incident.
 
 **Stop debugging the same Perfex bugs.** Nine skills that teach your AI coding agent what Perfex CRM actually does — so it stops shipping silently-broken code.
 
-Covers 24 gotchas distilled from 3 years and 40+ modules of production Perfex development. Every rule traces to a real incident: a broken payment flow, a lost custom field value, a security hole that went unnoticed for weeks.
+Covers 40+ gotchas distilled from 3 years and 40+ modules of production Perfex development, every one verified against Perfex core source. Every rule traces to a real incident: a broken payment flow, a lost custom field value, a security hole that went unnoticed for weeks.
 
 > **What's an Agent Skill?** A markdown file that injects domain knowledge into AI coding tools (Claude Code, Cursor, Codex) at the moment of code generation. No manual lookup, no copy-pasting docs. [Learn more →](https://agentskills.io/specification)
 
@@ -16,7 +16,9 @@ Covers 24 gotchas distilled from 3 years and 40+ modules of production Perfex de
 
 **For freelancers and agencies building Perfex CRM modules who use AI coding assistants** (Claude Code, Cursor, Codex, and others). Not for Perfex SaaS forks or REST API work.
 
-Latest: **[v1.4.0](https://github.com/yasserstudio/perfex-crm-skills/releases/tag/v1.4.0)** (2026-05-16) — 2 new skills (payment gateway, PDF), Perfex 3.2–3.4.1 coverage, 6 new hooks, PHP 8.1/8.4 compat notes. See [CHANGELOG](CHANGELOG.md).
+Latest: **[v1.5.0](https://github.com/yasserstudio/perfex-crm-skills/releases/tag/v1.5.0)** (2026-09-15) — every skill re-verified against Perfex 3.4.0 *source*: 14 wrong claims fixed (we list them), module migrations, hook payloads, CSRF/webhook conventions, and a verifier script so it can't regress. See [CHANGELOG](CHANGELOG.md).
+
+*Last verified: 2026-09-15 against Perfex CRM 3.4.0 source — 192 function, hook, table and column references checked, 0 missing ([how](scripts/verify-against-core.sh)).*
 
 ---
 
@@ -30,6 +32,34 @@ Every one of these caused a real production incident:
 - **Non-idempotent migrations crashing** — `app_init` runs on every page load; unwrapped DDL fires repeatedly
 - **Payment webhook 403s** — CSRF blocks external POSTs; agent forgets to exclude the route
 - **Blank PDFs in production** — wrong font for Arabic, or TCPDF swallowing fatal errors silently
+
+### Perfex CRM gotcha index
+
+Symptoms you may be searching for right now, and which skill answers them. Each row is verified against Perfex 3.4.0 core.
+
+| Symptom | Cause in Perfex core | Skill |
+|---|---|---|
+| `get_option('key', 'default')` returns empty | `get_option()` takes one argument; the default is silently ignored | perfex-core-apis |
+| `_l('key')` drops my `%s` value / prints "Hey ," | `_l()` always runs `sprintf()`; pass args to `_l()`, not to an outer `sprintf()` | perfex-core-apis |
+| `log_message()` writes nothing on production | `log_threshold` is `0` when `ENVIRONMENT` is production; use `log_activity()` | perfex-core-apis |
+| Hook callback only receives the first argument | `hooks()->add_action()` defaults `accepted_args` to 1 | perfex-core-apis |
+| Module "Upgrade Database" link errors / version never advances | Every `Version:` bump needs a `migrations/NNN_version_NNN.php` file, numbered consecutively, even without schema changes | perfex-database |
+| New columns missing after deploy | Module migrations run only when an admin clicks Upgrade Database in Setup → Modules | perfex-database |
+| "Cannot add foreign key constraint" on `tblcontacts` / `tblclients` | Core PKs are signed `INT`; your `INT UNSIGNED` FK doesn't match | perfex-database |
+| `dbforge->add_column()` says table `tbltblitems` doesn't exist | dbforge auto-prepends the prefix; `list_fields()` doesn't | perfex-database |
+| Custom field value saved but never shows | `tblcustomfieldsvalues.fieldto` is part of the key core filters on | perfex-customfields |
+| Custom field select options render as one option | `options` is comma-separated, not newline-separated | perfex-customfields |
+| Custom field appears in client portal despite settings | `render_custom_fields()` needs `['show_on_client_portal' => 1]` as its `$where` argument | perfex-customfields |
+| Payment webhook returns 403 | CSRF protection; add a regex to `modules/<m>/config/csrf_exclude_uris.php` | perfex-security |
+| AJAX POST with JSON body gets 403 | CI3 reads the CSRF token from `$_POST` only; send it as a form field (`csrfData`) | perfex-security |
+| Gateway records payment twice on webhook retry | Check `tblinvoicepaymentrecords` for the `transactionid` before `addPayment()` | perfex-payment-gateway |
+| `process_payment()` has no `$data['currency']` | Use `$data['invoice']->currency_name` | perfex-payment-gateway |
+| "Could not include font definition file" in PDFs | Custom fonts under `vendor/` are wiped on update; `pdf_construct` fires after `setFont()` | perfex-pdf |
+| Adding a column to the invoice items table | `items_table_class` filter + `App_items_table` subclass (there is no column filter) | perfex-pdf |
+| French customer gets English labels inside email merge fields | Template row is chosen per language but CI's active language isn't switched | perfex-email |
+| Non-English email templates silently send in English | Per-language template rows are created only when Setup → Email Templates is opened | perfex-email |
+| `assets/css/custom.css` stopped working after switching theme | The client area loads it from `app_customers_head()`; your theme's `head.php` must call it | perfex-theme |
+| "Pay Now" button name missing from `$_POST` | jQuery Validate strips the submit button; mirror intent into a hidden input | perfex-theme |
 
 ---
 
@@ -47,7 +77,7 @@ With the skill loaded, it writes what actually works:
 $value = get_option('my_module_setting') ?: 'default';  // ✓ correct
 ```
 
-Perfex's `get_option()` silently ignores its second argument — no warning, no error, just an empty string back. That's one of 24 Perfex-specific patterns these skills encode.
+Perfex's `get_option()` silently ignores its second argument — no warning, no error, just an empty string back. That's one of 40+ Perfex-specific patterns these skills encode.
 
 ---
 
@@ -124,7 +154,7 @@ These rules are duplicated inside each relevant skill because they fire regardle
 4. **`tblcustomfields.disalow_client_to_edit`** — yes, it's misspelled. Preserve the typo. Core queries the exact column name.
 5. **`tblcustomfields.only_admin`** (not `only_admin_area`). Some older community docs get this wrong.
 6. **Every `target="_blank"` pairs with `rel="noopener noreferrer"`** — no exceptions.
-7. **Migrations are idempotent** — wrap DDL in `field_exists()` / `table_exists()` checks. `app_init` runs on every page load.
+7. **Migrations are idempotent** — wrap DDL in `field_exists()` / `table_exists()` checks. `install.php` re-runs on every activation and a failed `up()` re-runs in full; schema changes after first release go in `modules/<m>/migrations/`.
 8. **Email failures must not fail the user flow** — try/catch, log, continue. Enqueue for retry.
 
 ---
@@ -133,7 +163,7 @@ These rules are duplicated inside each relevant skill because they fire regardle
 
 1. **Distilled, not copied.** These skills contain our own explanations and patterns. We link to [Perfex's official docs](https://help.perfexcrm.com/) rather than mirroring them — Perfex is commercial software under CodeCanyon license.
 2. **Failure-driven.** Every gotcha traces to a real production incident on a client Perfex install. No speculative advice.
-3. **Verified.** Every factual claim is checked against live Perfex core source or official docs at release time. v1.1.0 caught and fixed three wrong hook names that earlier versions had carried over from community tutorials.
+3. **Verified against source, not docs.** `scripts/verify-against-core.sh` greps every function, hook, table and column the skills name against a real Perfex install before each tag. v1.1.0 caught three wrong hook names; v1.5.0 caught fourteen more that the official docs couldn't — they're all listed in the [CHANGELOG](CHANGELOG.md#150--2026-09-15).
 4. **Conservative.** Skills tell agents what's safe and what will break. They don't encourage refactors or "improvements" — surgical changes only.
 
 ---
@@ -151,6 +181,14 @@ Perfex's [official documentation](https://help.perfexcrm.com/) tells you the API
 
 ## FAQ
 
+### What is Perfex CRM?
+
+Perfex CRM is a self-hosted customer relationship management application built on CodeIgniter 3 and PHP, sold on CodeCanyon and extended through a module system (`modules/<name>/`). Freelancers and agencies customize it with custom modules, payment gateways, client-area themes and PDF templates — the areas these skills cover.
+
+### What is an Agent Skill, and how does it work with Claude Code or Cursor?
+
+An Agent Skill is a `SKILL.md` file with a `description` that tells an AI coding assistant when to load it. When you ask Claude Code, Cursor or Codex for something that matches — "add a Perfex payment gateway" — the tool reads the skill and follows its rules while generating code. Nothing to invoke by hand; the skill fires on the phrase.
+
 ### Which Perfex versions are covered?
 
 Tested against **Perfex 2.9–3.4.x** on CodeIgniter 3. Most rules — signed-INT FKs, the `get_option()` trap, the `disalow_client_to_edit` typo, `only_admin` column, jQuery Validate submit-button bug — apply back to **Perfex 2.3+**. Individual skills call out version-specific gotchas where they exist (PHP 8.1 minimum from 3.2.0, session changes in 3.3.0, deserialization CVE in 3.4.1).
@@ -165,6 +203,14 @@ Tested against **Perfex 2.9–3.4.x** on CodeIgniter 3. Most rules — signed-IN
 ### Will this work with Cursor, Codex, or other agents — not just Claude?
 
 Yes. The skills conform to the open [Agent Skills spec](https://agentskills.io/specification) and contain no Claude-Code-specific syntax. Any spec-compliant agent picks them up.
+
+### Can I use these with ChatGPT or another chat assistant?
+
+Yes, manually: paste the relevant `SKILL.md` into the conversation before asking for Perfex code. You lose automatic triggering but keep the rules. [`llms.txt`](llms.txt) lists every skill with a one-line summary so an assistant can pick the right file.
+
+### How were the rules verified?
+
+Two ways. Each rule comes from a production incident on a real Perfex install (3 years, 40+ modules). Then, before every release, `scripts/verify-against-core.sh` greps every function, hook, table, column and config key the skills mention against a Perfex 3.4.0 checkout. The v1.5.0 pass checked 192 references and corrected 14 claims that official docs alone had let through.
 
 ### Does this send data anywhere? Any telemetry?
 

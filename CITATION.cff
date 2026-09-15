@@ -8,8 +8,8 @@ authors:
 repository-code: "https://github.com/yasserstudio/perfex-crm-skills"
 url: "https://github.com/yasserstudio/perfex-crm-skills"
 license: MIT
-version: "1.4.0"
-date-released: "2026-05-16"
+version: "1.5.0"
+date-released: "2026-09-15"
 keywords:
   - perfex-crm
   - agent-skills

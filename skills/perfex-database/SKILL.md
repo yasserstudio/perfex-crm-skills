@@ -4,7 +4,7 @@ description: Use whenever the user writes SQL DDL for a Perfex CRM module, adds 
 license: MIT
 metadata:
   author: yasserstudio
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # Perfex Database Patterns
@@ -98,9 +98,50 @@ The `install.php` committed to the repo is the schema at the moment the module w
 
 **Before assuming a column exists in production, verify.** Use `SHOW CREATE TABLE` against the live DB. Don't trust `install.php`. Don't trust even a schema migration log.
 
-## Migration pattern
+## Migration pattern — use Perfex's module migrations
 
-Perfex has no built-in migration system. Roll your own:
+Perfex **has** a module migration system (`App_module_migration`, since 2.3). Don't roll your own on `app_init` unless you're repairing drift on an install you can't re-version.
+
+```
+modules/my_module/
+├── my_module.php        # header: Version: 1.1.2
+└── migrations/
+    ├── 110_version_110.php
+    ├── 111_version_111.php
+    └── 112_version_112.php
+```
+
+```php
+// modules/my_module/migrations/110_version_110.php
+defined('BASEPATH') or exit('No direct script access allowed');
+
+class Migration_Version_110 extends App_module_migration
+{
+    public function up()
+    {
+        $CI = &get_instance();
+        if (!$CI->db->field_exists('new_column', db_prefix() . 'mymodule_items')) {
+            $CI->db->query('ALTER TABLE `' . db_prefix() . 'mymodule_items` ADD `new_column` VARCHAR(191) NULL');
+        }
+    }
+}
+```
+
+How it works — every one of these is a real trap:
+- The target version is the module header `Version:` **with dots stripped**: `1.1.0` → `110`, `1.1.2` → `112`. Filenames must match `/^\d{3}_(\w+)$/` and the class is `Migration_Version_<n>`. Keep the header at three single-digit components or the numbering breaks.
+- **Pending migration numbers must be consecutive.** `version()` aborts with `migration_sequence_gap` if two files in the range differ by more than 1 — so `110` → `120` fails outright when an install skips a release. Bump the *last* version component by one per migration (`1.1.0` → `1.1.1` → `1.1.2`); core's own bundled modules number `110, 111, 112…` for this reason.
+- **Every `Version:` bump needs a migration file with exactly that number, even with no schema change.** `to_latest()` calls `version(<header number>)`, which returns `migration_not_found` and aborts if `migrations/<n>_*.php` doesn't exist — the Upgrade Database link then errors forever and `installed_version` never advances. Ship an empty `up()` for code-only releases:
+  ```php
+  class Migration_Version_113 extends App_module_migration { public function up() { /* no schema change in 1.1.3 */ } }
+  ```
+- The installed version lives in **`tblmodules.installed_version`** (set on first activation from the header), not in `tbloptions`. Migrations between the installed and target numbers run in filename order, each updating `installed_version` as it completes — so a failure mid-sequence leaves the module at the last successful step.
+- **Upgrades are not automatic.** When the header version exceeds `installed_version`, Setup → Modules shows an **Upgrade Database** link and the admin must click it (`admin/modules/upgrade_database/<module>`). A deploy alone changes nothing — tell the admin, or your new columns won't exist.
+- `up()` still needs `field_exists()` / `table_exists()` guards: a migration that throws halfway through `up()` leaves `installed_version` at the previous step, so that same file re-runs in full on the next click — and the DDL that did succeed is now applied twice.
+- `$this->ci->load->dbforge()` is pre-loaded for you; remember dbforge auto-prefixes (see below).
+
+### Fallback: `app_init` self-migration (drift repair only)
+
+If you can't bump the header (e.g. a table was hand-edited on prod and you need to reconcile without a release), an option-gated `app_init` check works. It runs on **every request**, so keep it to one cheap `get_option()` read:
 
 ```php
 // In module_name.php
@@ -122,7 +163,7 @@ function my_module_migrate_to_110() {
 }
 ```
 
-Always check `field_exists()` / `table_exists()` before DDL — migrations MUST be idempotent. Admins will re-run `app_init` on every page load.
+Always check `field_exists()` / `table_exists()` before DDL — migrations MUST be idempotent. `app_init` fires on every page load.
 
 ## The `dbforge->add_column` prefix trap
 
@@ -249,3 +290,7 @@ mysqldump -u USER -p DB tblmymodule_items > /tmp/pre_migration_$(date +%s).sql
 
 - CI3 database: https://codeigniter.com/userguide3/database/
 - MySQL utf8mb4 index limit: https://dev.mysql.com/doc/refman/8.0/en/innodb-limits.html
+
+---
+
+*Verified against Perfex CRM 3.4.0 core source on 2026-09-15 with `scripts/verify-against-core.sh`. Version-specific notes in the text are from official changelogs.*

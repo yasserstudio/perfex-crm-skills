@@ -1,10 +1,10 @@
 ---
 name: perfex-customfields
-description: Use whenever the user is reading, writing, installing, or debugging Perfex CRM custom fields — `tblcustomfields` (definitions), `tblcustomfieldsvalues` (values keyed by `relid`), field types (`input`, `textarea`, `select`, `multiselect`, `checkbox`, `date`, `datetime`, `link`, `colorpicker`, `file`), `fieldto` values (`contacts`, `customers`, `leads`, `invoice`, `estimate`, `contracts`, `tasks`, `tickets`, etc.), `only_admin` visibility, `show_on_client_portal`, `bs_column`, the intentionally-misspelled `disalow_client_to_edit` column, or `render_custom_fields()`. Also trigger when the user says "my custom field isn't showing in the client portal", "I added a custom field in code but it doesn't appear", "custom field value not saving", "only_admin isn't respected", or "Perfex custom field types". Preserves the `disalow_client_to_edit` typo that Perfex core queries by exact name.
+description: Use whenever the user is reading, writing, installing, or debugging Perfex CRM custom fields — `tblcustomfields` (definitions), `tblcustomfieldsvalues` (values keyed by `relid`), field types (`input`, `textarea`, `number`, `select`, `multiselect`, `checkbox`, `date_picker`, `date_picker_time`, `link`, `colorpicker`), `fieldto` values (`contacts`, `customers`, `leads`, `invoice`, `estimate`, `contracts`, `tasks`, `tickets`, etc.), `only_admin` visibility, `show_on_client_portal`, `bs_column`, the intentionally-misspelled `disalow_client_to_edit` column, `render_custom_fields()`, `get_custom_field_value()`, or `handle_custom_fields_post()`. Also trigger when the user says "my custom field isn't showing in the client portal", "I added a custom field in code but it doesn't appear", "custom field value not saving", "only_admin isn't respected", or "Perfex custom field types". Preserves the `disalow_client_to_edit` typo that Perfex core queries by exact name.
 license: MIT
 metadata:
   author: yasserstudio
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # Perfex Custom Fields
@@ -29,27 +29,27 @@ When inserting a custom field programmatically:
 
 ```php
 $CI->db->insert(db_prefix() . 'customfields', [
-    'fieldto'               => 'contacts',           // 'customers', 'contacts', 'leads', 'invoice', 'estimate', 'contracts', 'tasks', 'expenses', 'tickets', 'proposal', 'subscriptions', 'items'
-    'name'                  => 'Study Program',
-    'slug'                  => 'contacts_study_program',  // must be unique per fieldto
+    'fieldto'               => 'contacts',           // company | customers | contacts | leads | invoice | estimate | credit_note | proposal | contracts | expenses | projects | tasks | tickets | staff | items
+    'name'                  => 'Account Tier',
+    'slug'                  => 'contacts_account_tier',   // unique per fieldto; VARCHAR(150)
     'required'              => 0,
-    'type'                  => 'input',              // input | textarea | select | multiselect | checkbox | number | date | date_picker | datetime | link | colorpicker | file
-    'options'               => '',                   // newline-separated for select types; null for input
+    'type'                  => 'input',              // input | textarea | number | select | multiselect | checkbox | date_picker | date_picker_time | link | colorpicker  (no 'date', 'datetime' or 'file')
+    'options'               => '',                   // COMMA-separated for select/multiselect/checkbox; '' otherwise
     'display_inline'        => 0,
     'field_order'           => 0,
     'active'                => 1,
-    'disalow_client_to_edit'=> 0,                    // ← preserve the typo
-    'only_admin'            => 0,                    // 1 = hide from client area
-    'show_on_pdf'           => 0,
+    'show_on_pdf'           => 0,                    // only honoured for fieldto in the model's $pdf_fields list
+    'show_on_ticket_form'   => 0,                    // tickets only: show on the public ticket form
+    'only_admin'            => 0,                    // 1 = hidden unless is_admin()
+    'show_on_table'         => 0,                    // extra column in the admin datatable
     'show_on_client_portal' => 1,
-    'show_on_table'         => 0,
-    'show_on_picker'        => 0,                    // on invoice/estimate item picker
-    'default_value'         => '',
-    'bs_column'             => '12',                 // '12' | '6' | '4' | '3' — Bootstrap grid width
-    'has_permission_view'   => 0,                    // 0 = all staff can view
-    'permission_view'       => '',                   // comma-separated staff IDs if has_permission_view=1
+    'disalow_client_to_edit'=> 0,                    // ← preserve the typo
+    'bs_column'             => 12,                   // 12 | 6 | 4 | 3 — Bootstrap grid width (INT)
+    'default_value'         => '',                   // 2.8.3+ (migration 283)
 ]);
 ```
+
+That is the **complete** column list as of 3.4 (18 columns including `id`). There is no `show_on_picker`, `has_permission_view` or `permission_view` — inserting them throws `Unknown column`. Per-staff visibility of custom fields doesn't exist in core; agents borrow those names from other CRMs.
 
 ### Module-owned custom fields — convention
 
@@ -64,26 +64,30 @@ This prevents slug collisions with core and other modules.
 
 ## Reading values
 
-Values live in `tblcustomfieldsvalues` with `(fieldid, relid)` as the natural key. `relid` is the ID of the parent record (contact ID, invoice ID, etc.).
+Values live in `tblcustomfieldsvalues` keyed by **`(fieldid, relid, fieldto)`** — yes, `fieldto` is duplicated onto the values row, and core filters on it. `relid` is the ID of the parent record (contact ID, invoice ID, etc.).
+
+Use the core helper — it accepts a **slug or a numeric ID** in the second argument:
 
 ```php
-public function get_custom_field_value($fieldto, $relid, $slug) {
-    $this->db->select('v.value');
-    $this->db->from(db_prefix() . 'customfieldsvalues v');
-    $this->db->join(db_prefix() . 'customfields f', 'f.id = v.fieldid');
-    $this->db->where('v.relid', $relid);
-    $this->db->where('f.fieldto', $fieldto);
-    $this->db->where('f.slug', $slug);
-    $row = $this->db->get()->row();
-    return $row ? $row->value : null;
-}
+// helper signature: get_custom_field_value($rel_id, $field_id_or_slug, $field_to, $format = true)
+$plan = get_custom_field_value($contact_id, 'mymodule_plan', 'contacts');
+$raw  = get_custom_field_value($invoice_id, 'invoice_due_note', 'invoice', false); // skip date formatting
 ```
 
-Perfex also provides `get_custom_field_value($relid, $field_id, $field_to)` as a helper — but you need the field ID. Looking up by slug is usually more maintainable.
+Returns `''` (empty string, not `null`) when there's no value. With `$format = true` (default), `date_picker` / `date_picker_time` values come back through `_d()` / `_dt()` in the user's display format — pass `false` when you need the raw `Y-m-d` for comparisons.
+
+Don't hand-roll a JOIN for this; the helper already does it and applies the `fieldto` filter you'd forget.
 
 ## Writing values
 
-There's no simple "set" helper. Pattern: upsert via delete+insert, or check-then-update:
+For values coming from a form, use the core helper that Perfex's own controllers use:
+
+```php
+// $_POST['custom_fields'] is ['contacts' => [<field_id> => value, ...]]
+handle_custom_fields_post($contact_id, $this->input->post('custom_fields'));
+```
+
+It applies the type-specific normalisation (`to_sql_date()` for pickers, `nl2br()` for textareas, `implode(', ', …)` — comma **and space** — for checkbox/multiselect, so stored values look like `A, B`) and upserts. If you're setting a value programmatically by slug, write the same row shape core does — **including `fieldto`**, or `get_custom_field_value()` and the admin UI will never find it:
 
 ```php
 public function set_custom_field_value($fieldto, $relid, $slug, $value) {
@@ -92,45 +96,39 @@ public function set_custom_field_value($fieldto, $relid, $slug, $value) {
         ->get(db_prefix() . 'customfields')->row();
     if (!$field) return false;
 
-    $existing = $this->db->where(['fieldid' => $field->id, 'relid' => $relid])
-        ->get(db_prefix() . 'customfieldsvalues')->row();
+    $key = ['fieldid' => $field->id, 'relid' => $relid, 'fieldto' => $fieldto];
 
-    if ($existing) {
-        $this->db->where(['fieldid' => $field->id, 'relid' => $relid]);
-        $this->db->update(db_prefix() . 'customfieldsvalues', ['value' => $value]);
+    if ($this->db->where($key)->count_all_results(db_prefix() . 'customfieldsvalues') > 0) {
+        $this->db->where($key)->update(db_prefix() . 'customfieldsvalues', ['value' => $value]);
     } else {
-        $this->db->insert(db_prefix() . 'customfieldsvalues', [
-            'fieldid' => $field->id,
-            'relid'   => $relid,
-            'value'   => $value,
-        ]);
+        $this->db->insert(db_prefix() . 'customfieldsvalues', $key + ['value' => $value]);
     }
     return true;
 }
 ```
 
+Item custom fields are the exception: values for predefined items (Sales → Items) are stored with `fieldto = 'items_pr'`, not `'items'`.
+
 ## Field types — what the `type` column means
 
-| type          | `options` format | Storage in value column |
-|---------------|------------------|-------------------------|
-| `input`       | null             | plain string |
-| `textarea`    | null             | plain string |
-| `select`      | `Opt1\nOpt2\n…`  | the selected string |
-| `multiselect` | `Opt1\nOpt2\n…`  | comma-separated strings |
-| `checkbox`    | `Opt1\nOpt2\n…`  | comma-separated strings |
-| `number`      | null             | numeric string |
-| `date`        | null             | `YYYY-MM-DD` |
-| `date_picker` | null             | `YYYY-MM-DD` |
-| `datetime`    | null             | `YYYY-MM-DD HH:MM:SS` |
-| `link`        | null             | URL string |
-| `colorpicker` | null             | hex string `#rrggbb` |
-| `file`        | null             | filename relative to `uploads/` |
+| type               | `options` format   | Storage in value column |
+|--------------------|--------------------|-------------------------|
+| `input`            | —                  | plain string |
+| `textarea`         | —                  | string, `nl2br()` applied on save |
+| `number`           | —                  | numeric string |
+| `select`           | `Opt1,Opt2,…`      | the selected string |
+| `multiselect`      | `Opt1,Opt2,…`      | `A, B` — comma+space joined |
+| `checkbox`         | `Opt1,Opt2,…`      | `A, B` — comma+space joined |
+| `date_picker`      | —                  | `YYYY-MM-DD` |
+| `date_picker_time` | —                  | `YYYY-MM-DD HH:MM:SS` |
+| `link`             | —                  | URL string |
+| `colorpicker`      | —                  | hex string `#rrggbb` |
 
-`options` is plain newlines — not JSON, not comma-separated. Perfex explodes by `\n` at render time.
+`options` is **comma-separated** — not JSON, not newline-separated. Core does `explode(',', $options)` and `trim()`s each entry, so an option value can't contain a comma. There is no `date`, `datetime`, or `file` type; agents invent those from other CRMs.
 
 ## Bootstrap column width (`bs_column`)
 
-Controls visual width in the admin/client form. Allowed values: `'12'`, `'6'`, `'4'`, `'3'`. Stored as a string. Sets the Bootstrap 3 grid class `col-md-N`.
+Controls visual width in the admin/client form. Allowed values: `12`, `6`, `4`, `3` (INT column, default 12). Sets the Bootstrap 3 grid class `col-md-N`; `0`/empty falls back to 12 at render time.
 
 ## Programmatically installing fields in a module
 
@@ -143,8 +141,8 @@ $fields = [
         'slug'    => 'mymodule_plan',
         'name'    => 'Plan',
         'type'    => 'select',
-        'options' => "Basic\nPro\nEnterprise",
-        'bs_column' => '6',
+        'options' => 'Basic,Pro,Enterprise',   // comma-separated
+        'bs_column' => 6,
     ],
     // ...
 ];
@@ -158,25 +156,31 @@ foreach ($fields as $f) {
         'required' => 0, 'active' => 1, 'only_admin' => 0,
         'disalow_client_to_edit' => 0, 'show_on_client_portal' => 1,
         'display_inline' => 0, 'field_order' => 0, 'show_on_pdf' => 0,
-        'show_on_table' => 0, 'show_on_picker' => 0,
-        'default_value' => '', 'has_permission_view' => 0, 'permission_view' => '',
-        'bs_column' => '12', 'options' => '',
+        'show_on_ticket_form' => 0, 'show_on_table' => 0,
+        'default_value' => '', 'bs_column' => 12, 'options' => '',
     ], $f));
 }
 ```
 
 ## Rendering in a custom view
 
-Perfex ships `render_custom_fields()`:
+Perfex ships `render_custom_fields($belongs_to, $rel_id = false, $where = [], $items_cf_params = [])`. The **third argument is a `$where` array** passed straight to `$db->where()` on `tblcustomfields` — it is not an options bag.
 
 ```php
-<?= render_custom_fields('contacts', $contact_id, [
-    'print_only_required' => false,
-    'only_customer_portal' => false,
-]); ?>
+<!-- admin view: everything active for this entity -->
+<?= render_custom_fields('contacts', $contact_id); ?>
+
+<!-- client-area view: what core's own theme views do -->
+<?= render_custom_fields('contacts', $contact_id, ['show_on_client_portal' => 1]); ?>
 ```
 
-In client-area views, pass `'only_customer_portal' => true` to respect `only_admin` and `show_on_client_portal`.
+What the helper enforces on its own, and what it doesn't:
+- `only_admin = 1` fields are skipped when `is_admin()` is false — automatic.
+- `disalow_client_to_edit = 1` renders the input `disabled` when `is_client_logged_in()` — automatic.
+- `show_on_client_portal` is **not** checked by the helper. If you omit `['show_on_client_portal' => 1]` in a client-area view, portal-hidden fields render. Core's `contact.php` / `company_profile.php` pass it explicitly; copy that.
+- Wrap the output in a `<form>` whose POST is handled by `handle_custom_fields_post()` — the inputs are named `custom_fields[<fieldto>][<id>]`.
+
+`get_custom_fields($field_to, $where = [], $exclude_only_admin = false)` gives you the same filtered definition list when you need to render by hand (e.g. a table column per field).
 
 ## Required item custom fields (Perfex 3.3.0+)
 
@@ -190,13 +194,13 @@ If your module programmatically creates invoice items, ensure you populate all r
 
 ## Don't assume core columns haven't drifted
 
-Older Perfex installs (pre-2.9) may lack `show_on_client_portal` and `bs_column`. Before writing migration or install code that references them, run:
+Older Perfex installs may lack later columns (`show_on_client_portal` arrived in 1.0.7, `only_admin` in 1.1.8, `bs_column` in 1.2.8, `default_value` in 2.8.3). Before writing migration or install code that references them, run:
 
 ```sql
 SHOW COLUMNS FROM `tblcustomfields`;
 ```
 
-If your code will run on older installs, wrap inserts with defensive column inclusion (only set a column if it exists).
+If your code will run on older installs, wrap inserts with defensive column inclusion (only set a column if `$CI->db->field_exists()` says so).
 
 ## Related skills
 
@@ -207,3 +211,7 @@ If your code will run on older installs, wrap inserts with defensive column incl
 ## Upstream docs
 
 - Perfex custom fields: https://help.perfexcrm.com/custom-fields/
+
+---
+
+*Verified against Perfex CRM 3.4.0 core source on 2026-09-15 with `scripts/verify-against-core.sh`. Version-specific notes in the text are from official changelogs.*

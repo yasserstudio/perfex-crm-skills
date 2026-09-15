@@ -102,12 +102,13 @@ If content later turns out to be wrong (factual error, broken link, outdated cla
 
 ## Release process (when you've decided to cut one)
 
-1. Update `CHANGELOG.md` — move items from `[Unreleased]` into a new dated version section.
-2. Bump per-skill `metadata.version` on skills that materially changed since the last tag.
-3. Bump `.claude-plugin/marketplace.json` repo version.
-4. Update `VERSIONS.md` with the new row and change notes.
-5. Commit with message like `Release vX.Y.Z: <short summary>`.
-6. Tag + push + release:
+1. **Verify against a real Perfex install** — `scripts/verify-against-core.sh /path/to/perfex` must exit 0. It greps every function, hook, table, column and config key the skills mention against core source. Official docs alone let 14 fabricated APIs through in v1.4.0; source doesn't. Update the "Verified against Perfex x.y.z" footer in each SKILL.md you touched.
+2. Update `CHANGELOG.md` — move items from `[Unreleased]` into a new dated version section.
+3. Bump per-skill `metadata.version` on skills that materially changed since the last tag.
+4. Bump `.claude-plugin/marketplace.json` repo version.
+5. Update `VERSIONS.md` with the new row and change notes.
+6. Commit with message like `Release vX.Y.Z: <short summary>`.
+7. Tag + push + release:
    ```bash
    git tag -a vX.Y.Z -m "vX.Y.Z: <short summary>"
    git push origin main --tags
@@ -117,6 +118,7 @@ If content later turns out to be wrong (factual error, broken link, outdated cla
 ## PR checklist
 
 - [ ] Change cites a real production bug / gotcha (not hypothetical).
+- [ ] Every function, hook, table or column you name exists in Perfex core — run `scripts/verify-against-core.sh /path/to/perfex`, or cite the `file:line` in the PR if you can't. Docs-only confirmation is not enough.
 - [ ] SKILL.md validates (`npx skills-ref validate`).
 - [ ] SKILL.md body still under 500 lines.
 - [ ] Description still under 1024 chars.
